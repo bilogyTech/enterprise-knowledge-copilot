@@ -347,9 +347,7 @@
       <span class="sub">Resume + Gemini & open-source</span>
     </button>
 
-    <div class="docs-panel">
-      <div class="section-label">Indexed Documents</div>
-      <div id="docList"><div style="font-size:12px;color:var(--muted);padding:0 6px;">Loading...</div></div>
+    
     </div>
 
     <div class="sidebar-footer">
@@ -490,7 +488,7 @@
         if (!res.ok) throw new Error(data.detail || "Upload failed");
         uploadStatus.textContent = `Indexed: ${files.map(f => f.name).join(", ")}`;
         addMsg(`Attached & indexed ${files.map(f => f.name).join(", ")}.`, "system");
-        await loadDocs();
+        
       } catch (err) {
         uploadStatus.textContent = "";
         addMsg("Upload failed: " + err.message, "error");
@@ -549,7 +547,7 @@
       if (e.key === "Enter") sendQuestion();
     });
 
-    loadDocs();
+    
   </script>
 </body>
 </html>
