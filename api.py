@@ -229,17 +229,30 @@ def ask(request: AskRequest):
             top_k=request.top_k,
         )
 
-        # Additional feature: enrich hiring/role-fit questions with public GitHub signals
+        # Additional feature: enrich hiring/role-fit questions using resume summary + GitHub + Gemini knowledge
         q_lower = request.question.lower()
         fit_triggers = ("fit for", "sde", "hire", "hiring", "role at", "qualified for", "admitted for", "suitable for")
         if any(t in q_lower for t in fit_triggers):
             import asyncio
-            from pathlib import Path as _Path
+            import os
 
+            # 1. If strict RAG refused because the target company/role isn't in the PDF, pull the candidate profile first
+            ans_text = (result.get("answer") if isinstance(result, dict) else getattr(result, "answer", "")) or ""
+            if "cannot find this information" in ans_text.lower():
+                profile_res = ask_question(
+                    question="Summarize this candidate's education, technical skills, projects, internships, and any GitHub links.",
+                    index_dir=DEFAULT_INDEX_DIR,
+                    top_k=max(request.top_k, 5),
+                )
+                profile_text = (profile_res.get("answer") if isinstance(profile_res, dict) else getattr(profile_res, "answer", "")) or ""
+            else:
+                profile_text = ans_text
+
+            # 2. Check for public GitHub signals in the retrieved profile/citations
             gh_note = ""
+            gh_data = {"found": False}
             try:
-                # Scan any text from retrieved chunks or saved uploaded files for a GitHub URL
-                source_text = " ".join(
+                source_text = profile_text + " " + " ".join(
                     str(c) for c in (getattr(result, "citations", None) or (result.get("citations") if isinstance(result, dict) else []) or [])
                 )
                 gh_user = extract_github_username(source_text)
@@ -251,23 +264,55 @@ def ask(request: AskRequest):
                             for r in gh_data.get("top_repos", [])
                         ]
                         gh_note = (
-                            f"\n\n---\n**Public GitHub Signals (@{gh_data['username']})**\n"
+                            f"\n\n**Public GitHub Signals (@{gh_data['username']})**\n"
                             f"Profile: {gh_data['profile_url']} ({gh_data['public_repos']} public repos, {gh_data['followers']} followers)\n"
                             + "\n".join(repo_lines)
                         )
             except Exception:
                 gh_note = ""
 
-            guardrail_addon = (
-                f"{gh_note}\n\n"
-                "**Role-Fit Support Note:** I can summarize skills and projects from the uploaded documents alongside public open-source signals, "
-                "but final hiring decisions require human review."
+            # 3. Call Gemini directly (combining resume profile + GitHub + general industry role expectations)
+            gemini_eval = ""
+            api_key = os.getenv("GEMINI_API_KEY") or os.getenv("GOOGLE_API_KEY")
+            if api_key and profile_text:
+                try:
+                    import httpx as _httpx
+                    eval_prompt = (
+                        f"You are an HR Decision-Support Copilot. Do NOT make a final hire/reject verdict.\n"
+                        f"The user asked: {request.question}\n\n"
+                        f"Candidate Profile (from uploaded resume):\n{profile_text}\n\n"
+                        f"Public GitHub Data:\n{gh_data}\n\n"
+                        f"Using your knowledge of typical industry expectations for the company and role mentioned in the question, "
+                        f"give a concise, structured fit summary with:\n"
+                        f"1. Matching strengths (skills, education, projects)\n"
+                        f"2. Gaps to probe in interviews (compared to typical expectations for that role)\n"
+                        f"3. 3 targeted interview questions\n"
+                        f"Keep it objective and end with a brief reminder that humans make the final hiring decision."
+                    )
+                    resp = _httpx.post(
+                        f"https://generativelanguage.googleapis.com/v1beta/models/gemini-2.0-flash:generateContent?key={api_key}",
+                        json={"contents": [{"parts": [{"text": eval_prompt}]}]},
+                        timeout=15.0,
+                    )
+                    if resp.status_code == 200:
+                        gemini_eval = resp.json()["candidates"][0]["content"]["parts"][0]["text"]
+                except Exception:
+                    gemini_eval = ""
+
+            final_addon = (
+                f"\n\n{gemini_eval}{gh_note}"
+                if gemini_eval
+                else f"\n\n**Candidate Profile from Resume:**\n{profile_text}{gh_note}\n\n**Role-Fit Support Note:** I can summarize skills and projects alongside public open-source signals, but final hiring decisions require human review."
             )
 
             if isinstance(result, dict):
-                result["answer"] = (result.get("answer") or "") + guardrail_addon
+                result["answer"] = (gemini_eval + gh_note) if gemini_eval else (ans_text + final_addon)
+                if gemini_eval:
+                    result["refused"] = False
             elif hasattr(result, "answer"):
-                result.answer = (result.answer or "") + guardrail_addon
+                result.answer = (gemini_eval + gh_note) if gemini_eval else (ans_text + final_addon)
+                if gemini_eval and hasattr(result, "refused"):
+                    result.refused = False
 
         return result
     except FileNotFoundError as e:
