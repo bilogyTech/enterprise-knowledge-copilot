@@ -58,3 +58,18 @@ Backend: Python, FastAPI, FAISS, HTTPX
 AI / LLM: Google Gemini API (Flash-Lite series)
 Frontend: Single-page HTML/CSS/JS SaaS dashboard
 Deployment: Vercel Serverless Functions (vercel-api branch)
+
+## Local Setup
+
+1. Clone the repository and switch to `vercel-api`:
+   ```bash
+   git clone [https://github.com/bilogyTech/enterprise-knowledge-copilot.git](https://github.com/bilogyTech/enterprise-knowledge-copilot.git)
+   cd enterprise-knowledge-copilot
+   git checkout vercel-api
+Create a virtual environment and install dependencies:
+python3 -m venv .venv
+source .venv/bin/activate
+pip install -r requirements.txt
+Add GEMINI_API_KEY=your_api_key_here to .env (see .env.example).
+Run the server:
+uvicorn api:app --reload
