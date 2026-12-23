@@ -309,23 +309,23 @@ def ask(request: AskRequest):
                         f"Keep it objective and end with a brief reminder that humans make the final hiring decision."
                     )
                     import time as _time
-                    models_to_try = ["gemini-2.5-flash-lite", "gemini-2.5-flash", "gemini-3.8-flash"]
+                    models_to_try = ["gemini-3.8-flash", "gemini-3.8-flash", "gemini-3.8-flash"]
                     errs = []
-                    for model_name in models_to_try:
+                    for attempt, model_name in enumerate(models_to_try, 1):
                         try:
                             resp = _httpx.post(
                                 f"https://generativelanguage.googleapis.com/v1beta/models/{model_name}:generateContent?key={api_key}",
                                 json={"contents": [{"parts": [{"text": eval_prompt}]}], "generationConfig": {"maxOutputTokens": 900}},
-                                timeout=15.0,
+                                timeout=20.0,
                             )
                             if resp.status_code == 200:
                                 gemini_eval = resp.json()["candidates"][0]["content"]["parts"][0]["text"]
                                 break
-                            errs.append(f"{model_name}:{resp.status_code}")
-                            if resp.status_code in (429, 503):
-                                _time.sleep(0.5)
+                            errs.append(f"try{attempt}:{resp.status_code}")
+                            if resp.status_code in (429, 503) and attempt < len(models_to_try):
+                                _time.sleep(1.5 * attempt)
                         except Exception as _e:
-                            errs.append(f"{model_name}:{type(_e).__name__}")
+                            errs.append(f"try{attempt}:{type(_e).__name__}")
                     if not gemini_eval:
                         gemini_err = f"The AI evaluation service is temporarily busy ({', '.join(errs)})."
                 except Exception as e:
