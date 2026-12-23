@@ -10,7 +10,7 @@ from langchain_community.vectorstores import FAISS
 from config import get_llm, get_embeddings
 from guardrails import REFUSAL_TEXT, run_input_guardrails, validate_output
 
-DEFAULT_INDEX_DIR = "faiss_index"
+DEFAULT_INDEX_DIR = "/tmp/faiss_index" if os.getenv("VERCEL") else "faiss_index"
 
 
 def load_document(file_path: str) -> List[Document]:
