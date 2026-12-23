@@ -1,0 +1,13 @@
+ACME GLOBAL CONSULTING - EMPLOYEE & IT POLICY HANDBOOK (2026)
+
+1. Hybrid Work Policy
+Employees are required to work from the office 3 days per week (Tuesday, Wednesday, and Thursday). Remote work is permitted on Mondays and Fridays. Requests for fully remote weeks require manager approval at least 5 business days in advance.
+
+2. Leave & Time Off
+Full-time employees receive 20 days of Annual Paid Leave and 10 days of Sick Leave per calendar year. Unused annual leave up to 5 days can be carried forward to the next year. Sick leave exceeding 3 consecutive days requires a medical certificate.
+
+3. Expense Reimbursement
+Client travel expenses (flights, hotels, and meals up to INR 2,500 per day) must be submitted through the Finance Portal within 15 days of trip completion. Receipts are mandatory for any single expense above INR 500.
+
+4. AI & Data Security Policy
+Employees must never paste confidential client data, customer PII, or source code into unapproved public AI tools. Only approved enterprise copilots with logging and grounding guardrails may be used for client deliverables. Security incidents must be reported to security@acmeglobal.internal within 4 hours.
