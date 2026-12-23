@@ -240,7 +240,7 @@ def ask(request: AskRequest):
             ans_text = (result.get("answer") if isinstance(result, dict) else getattr(result, "answer", "")) or ""
             if "cannot find this information" in ans_text.lower():
                 profile_res = ask_question(
-                    question="summarise",
+                    question="summarise candidate resume education skills projects",
                     index_dir=DEFAULT_INDEX_DIR,
                     top_k=max(request.top_k, 5),
                 )
@@ -297,7 +297,7 @@ def ask(request: AskRequest):
                         f"Keep it objective and end with a brief reminder that humans make the final hiring decision."
                     )
                     resp = _httpx.post(
-                        f"https://generativelanguage.googleapis.com/v1beta/models/gemini-2.0-flash:generateContent?key={api_key}",
+                        f"https://generativelanguage.googleapis.com/v1beta/models/gemini-3.8-flash:generateContent?key={api_key}",
                         json={"contents": [{"parts": [{"text": eval_prompt}]}]},
                         timeout=20.0,
                     )
