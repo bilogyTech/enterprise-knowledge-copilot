@@ -310,23 +310,24 @@ def ask(request: AskRequest):
                     )
                     import time as _time
                     models_to_try = ["gemini-2.5-flash-lite", "gemini-2.5-flash", "gemini-3.8-flash"]
-                    for model_name in models_to_try * 2:
+                    errs = []
+                    for model_name in models_to_try:
                         try:
                             resp = _httpx.post(
                                 f"https://generativelanguage.googleapis.com/v1beta/models/{model_name}:generateContent?key={api_key}",
                                 json={"contents": [{"parts": [{"text": eval_prompt}]}], "generationConfig": {"maxOutputTokens": 900}},
-                                timeout=20.0,
+                                timeout=15.0,
                             )
                             if resp.status_code == 200:
                                 gemini_eval = resp.json()["candidates"][0]["content"]["parts"][0]["text"]
                                 break
+                            errs.append(f"{model_name}:{resp.status_code}")
                             if resp.status_code in (429, 503):
-                                _time.sleep(0.8)
-                                continue
-                        except Exception:
-                            continue
+                                _time.sleep(0.5)
+                        except Exception as _e:
+                            errs.append(f"{model_name}:{type(_e).__name__}")
                     if not gemini_eval:
-                        gemini_err = "The AI evaluation service is temporarily busy. Please try again in a few seconds."
+                        gemini_err = f"The AI evaluation service is temporarily busy ({', '.join(errs)})."
                 except Exception as e:
                     gemini_err = f"Gemini call error: {e}"
 
