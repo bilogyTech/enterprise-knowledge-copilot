@@ -236,15 +236,19 @@ def ask(request: AskRequest):
             import asyncio
             import os
 
-            # 1. If strict RAG refused because the target company/role isn't in the PDF, pull the candidate profile first
+            # 1. Use a simple "summarise" query (proven to retrieve the resume cleanly) if strict RAG refused
             ans_text = (result.get("answer") if isinstance(result, dict) else getattr(result, "answer", "")) or ""
             if "cannot find this information" in ans_text.lower():
                 profile_res = ask_question(
-                    question="Summarize this candidate's education, technical skills, projects, internships, and any GitHub links.",
+                    question="summarise",
                     index_dir=DEFAULT_INDEX_DIR,
                     top_k=max(request.top_k, 5),
                 )
                 profile_text = (profile_res.get("answer") if isinstance(profile_res, dict) else getattr(profile_res, "answer", "")) or ""
+                if "cannot find this information" in profile_text.lower():
+                    # Pull directly from raw source chunks if still refused
+                    srcs = (profile_res.get("sources") if isinstance(profile_res, dict) else getattr(profile_res, "sources", None)) or []
+                    profile_text = "\n".join(str(s) for s in srcs)
             else:
                 profile_text = ans_text
 
@@ -271,10 +275,13 @@ def ask(request: AskRequest):
             except Exception:
                 gh_note = ""
 
-            # 3. Call Gemini directly (combining resume profile + GitHub + general industry role expectations)
+            # 3. Call Gemini directly (combining resume profile + GitHub + industry role expectations)
             gemini_eval = ""
+            gemini_err = ""
             api_key = os.getenv("GEMINI_API_KEY") or os.getenv("GOOGLE_API_KEY")
-            if api_key and profile_text:
+            if not api_key:
+                gemini_err = "GEMINI_API_KEY not found in environment."
+            else:
                 try:
                     import httpx as _httpx
                     eval_prompt = (
@@ -292,27 +299,38 @@ def ask(request: AskRequest):
                     resp = _httpx.post(
                         f"https://generativelanguage.googleapis.com/v1beta/models/gemini-2.0-flash:generateContent?key={api_key}",
                         json={"contents": [{"parts": [{"text": eval_prompt}]}]},
-                        timeout=15.0,
+                        timeout=20.0,
                     )
                     if resp.status_code == 200:
                         gemini_eval = resp.json()["candidates"][0]["content"]["parts"][0]["text"]
-                except Exception:
-                    gemini_eval = ""
+                    else:
+                        gemini_err = f"Gemini HTTP {resp.status_code}: {resp.text[:160]}"
+                except Exception as e:
+                    gemini_err = f"Gemini call error: {e}"
 
-            final_addon = (
-                f"\n\n{gemini_eval}{gh_note}"
-                if gemini_eval
-                else f"\n\n**Candidate Profile from Resume:**\n{profile_text}{gh_note}\n\n**Role-Fit Support Note:** I can summarize skills and projects alongside public open-source signals, but final hiring decisions require human review."
-            )
-
-            if isinstance(result, dict):
-                result["answer"] = (gemini_eval + gh_note) if gemini_eval else (ans_text + final_addon)
-                if gemini_eval:
+            if gemini_eval:
+                new_answer = gemini_eval + gh_note
+                if isinstance(result, dict):
+                    result["answer"] = new_answer
                     result["refused"] = False
-            elif hasattr(result, "answer"):
-                result.answer = (gemini_eval + gh_note) if gemini_eval else (ans_text + final_addon)
-                if gemini_eval and hasattr(result, "refused"):
-                    result.refused = False
+                    if "flags" in result:
+                        result["flags"] = []
+                elif hasattr(result, "answer"):
+                    result.answer = new_answer
+                    if hasattr(result, "refused"):
+                        result.refused = False
+                    if hasattr(result, "flags"):
+                        result.flags = []
+            else:
+                note = f"\n\n**Debug note:** {gemini_err}" if gemini_err else ""
+                fallback_answer = (
+                    f"**Candidate Profile from Resume:**\n{profile_text}{gh_note}{note}\n\n"
+                    "**Role-Fit Support Note:** Final hiring decisions require human review."
+                )
+                if isinstance(result, dict):
+                    result["answer"] = fallback_answer
+                elif hasattr(result, "answer"):
+                    result.answer = fallback_answer
 
         return result
     except FileNotFoundError as e:
