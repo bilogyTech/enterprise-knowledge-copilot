@@ -233,3 +233,60 @@ def ask(request: AskRequest):
     except Exception as e:
         logger.exception("Error answering question")
         raise HTTPException(status_code=500, detail="Failed to generate an answer.") from e
+
+# --- HR Candidate Evaluation Endpoint (Open-Source Enrichment) ---
+from pydantic import BaseModel
+from enrichment import extract_github_username, fetch_github_profile
+
+
+class CandidateEvalRequest(BaseModel):
+    target_company: str
+    target_role: str
+    job_description: str = ""
+    resume_text: str
+
+
+@app.post("/evaluate-candidate")
+async def evaluate_candidate(req: CandidateEvalRequest):
+    """
+    Evaluate a candidate resume against a target company & role using:
+    1) Public GitHub open-source signals (if a GitHub URL is in the resume)
+    2) Preloaded RAG rubrics/documents (if seeded in the index)
+    3) Responsible AI guardrail (decision-support summary only, no final hire/reject verdict)
+    """
+    gh_user = extract_github_username(req.resume_text)
+    gh_data = await fetch_github_profile(gh_user) if gh_user else {"found": False}
+
+    # Safely retrieve seeded/indexed rubric context if available
+    rubric_context = ""
+    try:
+        if "_ensure_seeded" in globals():
+            _ensure_seeded()
+        if "retrieve_relevant_chunks" in globals():
+            rubric_context = str(
+                retrieve_relevant_chunks(f"{req.target_company} {req.target_role} requirements")
+            )
+    except Exception:
+        rubric_context = ""
+
+    prompt = (
+        f"You are an HR Decision-Support Copilot. Do NOT make a final hire/reject decision.\n"
+        f"Provide an objective fit summary for {req.target_role} at {req.target_company}.\n\n"
+        f"Job Description / Internal Rubric:\n{req.job_description or rubric_context or 'Standard industry expectations for the role.'}\n\n"
+        f"Verified Public GitHub Signals:\n{gh_data}\n\n"
+        f"Candidate Resume Text:\n{req.resume_text[:6000]}\n\n"
+        f"Return a clear summary covering:\n"
+        f"1. Key matching skills & experience\n"
+        f"2. Relevant projects (highlight any verified GitHub repos)\n"
+        f"3. Gaps to probe in interviews\n"
+        f"4. 3-5 targeted technical interview questions\n"
+        f"5. Guardrail reminder: human reviewers make the final hiring decision."
+    )
+
+    return {
+        "target_company": req.target_company,
+        "target_role": req.target_role,
+        "github_signals": gh_data,
+        "evaluation_prompt_ready": prompt,
+        "guardrail_note": "Decision-support summary only — final hiring decisions require human review.",
+    }
