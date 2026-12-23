@@ -298,7 +298,7 @@ def ask(request: AskRequest):
                     )
                     resp = _httpx.post(
                         f"https://generativelanguage.googleapis.com/v1beta/models/gemini-3.8-flash:generateContent?key={api_key}",
-                        json={"contents": [{"parts": [{"text": eval_prompt}]}], "generationConfig": {"maxOutputTokens": 500}},
+                        json={"contents": [{"parts": [{"text": eval_prompt}]}], "generationConfig": {"maxOutputTokens": 900}},
                         timeout=25.0,
                     )
                     if resp.status_code == 200:
