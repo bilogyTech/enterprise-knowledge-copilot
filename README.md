@@ -34,3 +34,15 @@ A full-stack AI dashboard built with **FastAPI**, **FAISS**, and **Google Gemini
    +---------------------------+   | 3. gemini-3.1-flash-lite    |
                                    | 4. gemini-flash-latest      |
                                    +-----------------------------+
+## Project Structure
+
+```text
+enterprise-knowledge-copilot/
+├── api.py                  # FastAPI backend, /ask, /upload, /documents, Gemini fallback
+├── rag.py                  # Document loading, FAISS indexing, grounded Q&A
+├── enrichment.py           # Public GitHub profile & repository lookup
+├── config.py               # Environment & path configuration
+├── index.html              # Dual-workspace SaaS frontend with inline paperclip upload
+├── data/
+│   └── company_policy.txt  # Default seeded internal policy document
+└── .env.example            # Sample environment variables
