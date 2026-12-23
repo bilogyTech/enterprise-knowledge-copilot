@@ -296,15 +296,25 @@ def ask(request: AskRequest):
                         f"3. 3 targeted interview questions\n"
                         f"Keep it objective and end with a brief reminder that humans make the final hiring decision."
                     )
-                    resp = _httpx.post(
-                        f"https://generativelanguage.googleapis.com/v1beta/models/gemini-3.8-flash:generateContent?key={api_key}",
-                        json={"contents": [{"parts": [{"text": eval_prompt}]}], "generationConfig": {"maxOutputTokens": 900}},
-                        timeout=25.0,
-                    )
-                    if resp.status_code == 200:
-                        gemini_eval = resp.json()["candidates"][0]["content"]["parts"][0]["text"]
-                    else:
-                        gemini_err = f"Gemini HTTP {resp.status_code}: {resp.text[:160]}"
+                    import time as _time
+                    models_to_try = ["gemini-2.5-flash-lite", "gemini-2.5-flash", "gemini-3.8-flash"]
+                    for model_name in models_to_try * 2:
+                        try:
+                            resp = _httpx.post(
+                                f"https://generativelanguage.googleapis.com/v1beta/models/{model_name}:generateContent?key={api_key}",
+                                json={"contents": [{"parts": [{"text": eval_prompt}]}], "generationConfig": {"maxOutputTokens": 900}},
+                                timeout=20.0,
+                            )
+                            if resp.status_code == 200:
+                                gemini_eval = resp.json()["candidates"][0]["content"]["parts"][0]["text"]
+                                break
+                            if resp.status_code in (429, 503):
+                                _time.sleep(0.8)
+                                continue
+                        except Exception:
+                            continue
+                    if not gemini_eval:
+                        gemini_err = "The AI evaluation service is temporarily busy. Please try again in a few seconds."
                 except Exception as e:
                     gemini_err = f"Gemini call error: {e}"
 
