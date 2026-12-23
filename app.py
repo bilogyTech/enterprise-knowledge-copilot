@@ -14,7 +14,7 @@ st.set_page_config(
 def fetch_health():
     """Call GET /health on the FastAPI backend."""
     try:
-        resp = requests.get(f"{API_URL}/health", timeout=5)
+        resp = requests.get(f"{API_URL}/health", timeout=30)
         resp.raise_for_status()
         return resp.json(), None
     except requests.exceptions.ConnectionError:
