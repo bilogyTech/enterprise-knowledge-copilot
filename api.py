@@ -309,14 +309,14 @@ def ask(request: AskRequest):
                         f"Keep it objective and end with a brief reminder that humans make the final hiring decision."
                     )
                     import time as _time
-                    models_to_try = ["gemini-3.8-flash", "gemini-3.8-flash", "gemini-3.8-flash"]
+                    models_to_try = ["gemini-flash-lite-latest", "gemini-3.5-flash-lite", "gemini-3.1-flash-lite", "gemini-flash-latest"]
                     errs = []
                     for attempt, model_name in enumerate(models_to_try, 1):
                         try:
                             resp = _httpx.post(
                                 f"https://generativelanguage.googleapis.com/v1beta/models/{model_name}:generateContent?key={api_key}",
                                 json={"contents": [{"parts": [{"text": eval_prompt}]}], "generationConfig": {"maxOutputTokens": 900}},
-                                timeout=20.0,
+                                timeout=12.0,
                             )
                             if resp.status_code == 200:
                                 gemini_eval = resp.json()["candidates"][0]["content"]["parts"][0]["text"]
