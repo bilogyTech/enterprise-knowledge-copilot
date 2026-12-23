@@ -10,7 +10,6 @@ python-docx
 fastapi
 uvicorn
 python-multipart
-streamlit
 python-dotenv
 requests
 httpx
