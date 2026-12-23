@@ -220,14 +220,56 @@ def reset_documents():
 
 @app.post("/ask", response_model=AskResponse)
 def ask(request: AskRequest):
-    """Ask a grounded question against the indexed knowledge base."""
+    """Ask a grounded question against the indexed knowledge base (with optional open-source enrichment for role-fit queries)."""
     _ensure_seeded()
     try:
-        return ask_question(
+        result = ask_question(
             question=request.question,
             index_dir=DEFAULT_INDEX_DIR,
             top_k=request.top_k,
         )
+
+        # Additional feature: enrich hiring/role-fit questions with public GitHub signals
+        q_lower = request.question.lower()
+        fit_triggers = ("fit for", "sde", "hire", "hiring", "role at", "qualified for", "admitted for", "suitable for")
+        if any(t in q_lower for t in fit_triggers):
+            import asyncio
+            from pathlib import Path as _Path
+
+            gh_note = ""
+            try:
+                # Scan any text from retrieved chunks or saved uploaded files for a GitHub URL
+                source_text = " ".join(
+                    str(c) for c in (getattr(result, "citations", None) or (result.get("citations") if isinstance(result, dict) else []) or [])
+                )
+                gh_user = extract_github_username(source_text)
+                if gh_user:
+                    gh_data = asyncio.run(fetch_github_profile(gh_user))
+                    if gh_data.get("found"):
+                        repo_lines = [
+                            f"- {r['name']} ({r['language']}, ★{r['stars']}): {r['description']}"
+                            for r in gh_data.get("top_repos", [])
+                        ]
+                        gh_note = (
+                            f"\n\n---\n**Public GitHub Signals (@{gh_data['username']})**\n"
+                            f"Profile: {gh_data['profile_url']} ({gh_data['public_repos']} public repos, {gh_data['followers']} followers)\n"
+                            + "\n".join(repo_lines)
+                        )
+            except Exception:
+                gh_note = ""
+
+            guardrail_addon = (
+                f"{gh_note}\n\n"
+                "**Role-Fit Support Note:** I can summarize skills and projects from the uploaded documents alongside public open-source signals, "
+                "but final hiring decisions require human review."
+            )
+
+            if isinstance(result, dict):
+                result["answer"] = (result.get("answer") or "") + guardrail_addon
+            elif hasattr(result, "answer"):
+                result.answer = (result.answer or "") + guardrail_addon
+
+        return result
     except FileNotFoundError as e:
         raise HTTPException(status_code=400, detail=str(e))
     except Exception as e:
