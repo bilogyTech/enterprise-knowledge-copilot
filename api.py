@@ -5,6 +5,7 @@ from pathlib import Path
 from typing import List, Tuple
 
 from fastapi import FastAPI, File, HTTPException, UploadFile
+from fastapi.responses import HTMLResponse
 from pydantic import BaseModel, Field
 
 from rag import DEFAULT_INDEX_DIR, ask_question, build_vector_store
@@ -56,6 +57,16 @@ def _list_uploaded_files() -> List[str]:
         if os.path.isfile(os.path.join(UPLOAD_DIR, f))
         and os.path.splitext(f)[1].lower() in ALLOWED_EXTENSIONS
     )
+
+
+INDEX_FILE = Path(__file__).resolve().parent / "index.html"
+
+
+@app.get("/", response_class=HTMLResponse, include_in_schema=False)
+def serve_frontend():
+    if not INDEX_FILE.is_file():
+        raise HTTPException(status_code=500, detail="index.html missing from bundle.")
+    return HTMLResponse(INDEX_FILE.read_text(encoding="utf-8"))
 
 
 @app.get("/health")
