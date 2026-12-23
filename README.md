@@ -46,3 +46,15 @@ enterprise-knowledge-copilot/
 ├── data/
 │   └── company_policy.txt  # Default seeded internal policy document
 └── .env.example            # Sample environment variables
+Key Features
+Dual-Workspace Dashboard (index.html) — Switch between Internal Policy (RAG) and HR Talent Copilot from the left sidebar.
+One-Click Paperclip Upload — Attach PDF, DOCX, or TXT files directly inside the chat bar for automatic upload and indexing.
+Privacy-First Document Handling — Only company_policy.txt is pre-seeded on the backend; the shared backend document list is hidden from the frontend so user-uploaded resumes are not exposed to other visitors.
+Resilient Gemini Fallback — Uses a fast live fallback chain (gemini-flash-lite-latest → gemini-3.5-flash-lite → gemini-3.1-flash-lite → gemini-flash-latest) to stay responsive within serverless timeouts.
+GitHub Enrichment (enrichment.py) — Extracts GitHub usernames from resumes and fetches public repository metadata.
+Interactive API Docs — Built-in Swagger UI available at /docs.
+Tech Stack
+Backend: Python, FastAPI, FAISS, HTTPX
+AI / LLM: Google Gemini API (Flash-Lite series)
+Frontend: Single-page HTML/CSS/JS SaaS dashboard
+Deployment: Vercel Serverless Functions (vercel-api branch)
