@@ -9,6 +9,7 @@ from fastapi import FastAPI, File, HTTPException, UploadFile
 from fastapi.responses import HTMLResponse
 from pydantic import BaseModel, Field
 
+from enrichment import extract_github_username, fetch_github_profile
 from rag import DEFAULT_INDEX_DIR, ask_question, build_vector_store
 
 logging.basicConfig(level=logging.INFO)
@@ -34,6 +35,7 @@ app = FastAPI(
 class AskRequest(BaseModel):
     question: str = Field(..., min_length=1, max_length=2000)
     top_k: int = Field(default=3, ge=1, le=10)
+    mode: str = Field(default="policy")
 
 
 class SourceItem(BaseModel):
@@ -220,140 +222,220 @@ def reset_documents():
 
 @app.post("/ask", response_model=AskResponse)
 def ask(request: AskRequest):
-    """Ask a grounded question against the indexed knowledge base (with optional open-source enrichment for role-fit queries)."""
+    """Ask a grounded question against the indexed knowledge base (or run HR Copilot mode)."""
     _ensure_seeded()
     try:
-        result = ask_question(
-            question=request.question,
-            index_dir=DEFAULT_INDEX_DIR,
-            top_k=request.top_k,
-        )
-
-        # Additional feature: enrich hiring/role-fit questions using resume summary + GitHub + Gemini knowledge
         q_lower = request.question.lower()
-        fit_triggers = ("fit for", "sde", "hire", "hiring", "role at", "qualified for", "admitted for", "suitable for")
-        if any(t in q_lower for t in fit_triggers):
-            import asyncio
-            import os
+        fit_triggers = (
+            "fit for",
+            "sde",
+            "hire",
+            "hiring",
+            "role at",
+            "qualified for",
+            "admitted for",
+            "suitable for",
+        )
+        is_hr_mode = request.mode.lower() == "hr" or any(t in q_lower for t in fit_triggers)
 
-            # 1. Use a simple "summarise" query (proven to retrieve the resume cleanly) if strict RAG refused
-            ans_text = (result.get("answer") if isinstance(result, dict) else getattr(result, "answer", "")) or ""
-            if "cannot find this information" in ans_text.lower():
-                profile_res = ask_question(
-                    question="summarise candidate resume education skills projects",
-                    index_dir=DEFAULT_INDEX_DIR,
-                    top_k=max(request.top_k, 5),
-                )
-                profile_text = (profile_res.get("answer") if isinstance(profile_res, dict) else getattr(profile_res, "answer", "")) or ""
-                if "cannot find this information" in profile_text.lower():
-                    # Pull directly from raw source chunks if still refused
-                    srcs = (profile_res.get("sources") if isinstance(profile_res, dict) else getattr(profile_res, "sources", None)) or []
-                    profile_text = "\n".join(str(s) for s in srcs)
-            else:
-                profile_text = ans_text
+        if not is_hr_mode:
+            return ask_question(
+                question=request.question,
+                index_dir=DEFAULT_INDEX_DIR,
+                top_k=request.top_k,
+            )
 
-            # 2. Check for public GitHub signals in the retrieved profile/citations
-            gh_note = ""
-            gh_data = {"found": False}
-            try:
-                source_text = profile_text + " " + " ".join(
-                    str(c) for c in (getattr(result, "citations", None) or (result.get("citations") if isinstance(result, dict) else []) or [])
-                )
-                gh_user = extract_github_username(source_text)
-                if gh_user:
-                    gh_data = asyncio.run(fetch_github_profile(gh_user))
-                    if gh_data.get("found"):
-                        repo_lines = [
-                            f"- {r['name']} ({r['language']}, ★{r['stars']}): {r['description']}"
-                            for r in gh_data.get("top_repos", [])
-                        ]
-                        gh_note = (
-                            f"\n\n**Public GitHub Signals (@{gh_data['username']})**\n"
-                            f"Profile: {gh_data['profile_url']} ({gh_data['public_repos']} public repos, {gh_data['followers']} followers)\n"
-                            + "\n".join(repo_lines)
-                        )
-            except Exception:
-                gh_note = ""
+        # Handle punctuation-only or empty follow-ups in HR mode without refusing as out-of-context
+        if not any(ch.isalnum() for ch in request.question):
+            return {
+                "answer": (
+                    "Please ask a specific question about the attached candidate resume — for example: "
+                    "'Is this candidate fit for SDE 1 at Meta?', 'What are their strongest projects?', "
+                    "or 'Suggest 3 interview questions.'"
+                ),
+                "sources": [],
+                "blocked": False,
+                "refused": False,
+                "is_grounded": True,
+                "citations": [],
+                "guardrail_flags": [],
+                "warnings": [],
+            }
 
-            # Guard: if no resume is indexed yet, prompt the user cleanly instead of calling Gemini with empty text
-            if not profile_text.strip() or "cannot find this information" in profile_text.lower():
-                msg = "Please attach a resume (PDF, DOCX, or TXT) using the paperclip icon first, then ask your hiring/role-fit question."
-                if isinstance(result, dict):
-                    result["answer"] = msg
-                    result["refused"] = False
-                elif hasattr(result, "answer"):
-                    result.answer = msg
-                    if hasattr(result, "refused"):
-                        result.refused = False
-                return result
+        import asyncio
+        import time as _time
+        import httpx as _httpx
 
-            # 3. Call Gemini directly (combining resume profile + GitHub + industry role expectations)
-            gemini_eval = ""
-            gemini_err = ""
-            api_key = os.getenv("GEMINI_API_KEY") or os.getenv("GOOGLE_API_KEY")
-            if not api_key:
-                gemini_err = "GEMINI_API_KEY not found in environment."
-            else:
-                try:
-                    import httpx as _httpx
-                    eval_prompt = (
-                        f"You are an HR Decision-Support Copilot. Do NOT make a final hire/reject verdict.\n"
-                        f"The user asked: {request.question}\n\n"
-                        f"Candidate Profile (from uploaded resume):\n{profile_text}\n\n"
-                        f"Public GitHub Data:\n{gh_data}\n\n"
-                        f"Using your knowledge of typical industry expectations for the company and role mentioned in the question, "
-                        f"give a concise, structured fit summary with:\n"
-                        f"1. Matching strengths (skills, education, projects)\n"
-                        f"2. Gaps to probe in interviews (compared to typical expectations for that role)\n"
-                        f"3. 3 targeted interview questions\n"
-                        f"Keep it objective and end with a brief reminder that humans make the final hiring decision."
+        # 1. Retrieve resume profile via proven summary query
+        result = ask_question(
+            question="summarise candidate resume education skills projects",
+            index_dir=DEFAULT_INDEX_DIR,
+            top_k=max(request.top_k, 5),
+        )
+        srcs = (
+            result.get("sources") if isinstance(result, dict) else getattr(result, "sources", None)
+        ) or []
+        raw_source_text = "\n".join(
+            s["excerpt"] if isinstance(s, dict) and "excerpt" in s else getattr(s, "excerpt", str(s))
+            for s in srcs
+        )
+        profile_text = (
+            result.get("answer") if isinstance(result, dict) else getattr(result, "answer", "")
+        ) or ""
+        if "cannot find this information" in profile_text.lower():
+            profile_text = raw_source_text
+
+        # Guard: if no resume content is indexed yet, prompt cleanly
+        if not profile_text.strip() or "cannot find this information" in profile_text.lower():
+            msg = (
+                "Please attach a resume (PDF, DOCX, or TXT) using the paperclip icon first, "
+                "then ask your hiring/role-fit question."
+            )
+            if isinstance(result, dict):
+                result["answer"] = msg
+                result["refused"] = False
+                result["is_grounded"] = True
+                result["guardrail_flags"] = []
+            elif hasattr(result, "answer"):
+                result.answer = msg
+                if hasattr(result, "refused"):
+                    result.refused = False
+                if hasattr(result, "is_grounded"):
+                    result.is_grounded = True
+                if hasattr(result, "guardrail_flags"):
+                    result.guardrail_flags = []
+            return result
+
+        # 2. Extract public GitHub signals from profile summary, raw excerpts, and citations
+        gh_note = ""
+        gh_data = {"found": False}
+        try:
+            cits = (
+                result.get("citations")
+                if isinstance(result, dict)
+                else getattr(result, "citations", None)
+            ) or []
+            lookup_text = f"{profile_text}\n{raw_source_text}\n{' '.join(str(c) for c in cits)}"
+            gh_user = extract_github_username(lookup_text)
+            if gh_user:
+                gh_data = asyncio.run(fetch_github_profile(gh_user))
+                if gh_data.get("found"):
+                    repo_lines = [
+                        f"- {r['name']} ({r['language']}, ★{r['stars']}): {r['description']}"
+                        for r in gh_data.get("top_repos", [])
+                    ]
+                    gh_note = (
+                        f"\n\n**Public GitHub Signals (@{gh_data['username']})**\n"
+                        f"Profile: {gh_data['profile_url']} "
+                        f"({gh_data['public_repos']} public repos, {gh_data['followers']} followers)\n"
+                        + "\n".join(repo_lines)
                     )
-                    import time as _time
-                    models_to_try = ["gemini-flash-lite-latest", "gemini-3.5-flash-lite", "gemini-3.1-flash-lite", "gemini-flash-latest"]
-                    errs = []
-                    for attempt, model_name in enumerate(models_to_try, 1):
-                        try:
-                            resp = _httpx.post(
-                                f"https://generativelanguage.googleapis.com/v1beta/models/{model_name}:generateContent?key={api_key}",
-                                json={"contents": [{"parts": [{"text": eval_prompt}]}], "generationConfig": {"maxOutputTokens": 900}},
-                                timeout=12.0,
-                            )
-                            if resp.status_code == 200:
-                                gemini_eval = resp.json()["candidates"][0]["content"]["parts"][0]["text"]
-                                break
-                            errs.append(f"try{attempt}:{resp.status_code}")
-                            if resp.status_code in (429, 503) and attempt < len(models_to_try):
-                                _time.sleep(1.5 * attempt)
-                        except Exception as _e:
-                            errs.append(f"try{attempt}:{type(_e).__name__}")
-                    if not gemini_eval:
-                        gemini_err = f"The AI evaluation service is temporarily busy ({', '.join(errs)})."
-                except Exception as e:
-                    gemini_err = f"Gemini call error: {e}"
+        except Exception:
+            gh_note = ""
 
-            if gemini_eval:
-                new_answer = gemini_eval + gh_note
-                if isinstance(result, dict):
-                    result["answer"] = new_answer
-                    result["refused"] = False
-                    if "flags" in result:
-                        result["flags"] = []
-                elif hasattr(result, "answer"):
-                    result.answer = new_answer
-                    if hasattr(result, "refused"):
-                        result.refused = False
-                    if hasattr(result, "flags"):
-                        result.flags = []
-            else:
-                note = f"\n\n**Debug note:** {gemini_err}" if gemini_err else ""
-                fallback_answer = (
-                    f"**Candidate Profile from Resume:**\n{profile_text}{gh_note}{note}\n\n"
-                    "**Role-Fit Support Note:** Final hiring decisions require human review."
-                )
-                if isinstance(result, dict):
-                    result["answer"] = fallback_answer
-                elif hasattr(result, "answer"):
-                    result.answer = fallback_answer
+        # 3. Call Gemini directly with generous token budget and full non-thought part extraction
+        gemini_eval = ""
+        gemini_err = ""
+        gemini_warning = ""
+        api_key = os.getenv("GEMINI_API_KEY") or os.getenv("GOOGLE_API_KEY")
+        if not api_key:
+            gemini_err = "GEMINI_API_KEY not found in environment."
+        else:
+            eval_prompt = (
+                f"You are an HR Decision-Support Copilot. Do NOT make a final hire/reject verdict.\n"
+                f"The user asked: {request.question}\n\n"
+                f"Candidate Profile (from uploaded resume):\n{profile_text}\n\n"
+                f"Public GitHub Data:\n{gh_data}\n\n"
+                "Using your knowledge of typical industry expectations for the company and role mentioned in the question, "
+                "give a concise, structured fit summary with:\n"
+                "1. Matching strengths (skills, education, projects)\n"
+                "2. Gaps to probe in interviews (compared to typical expectations for that role)\n"
+                "3. 3 targeted interview questions\n"
+                "Keep it objective and end with a brief reminder that humans make the final hiring decision."
+            )
+            models_to_try = [
+                "gemini-flash-lite-latest",
+                "gemini-3.5-flash-lite",
+                "gemini-3.1-flash-lite",
+                "gemini-flash-latest",
+            ]
+            errs = []
+            for attempt, model_name in enumerate(models_to_try, 1):
+                try:
+                    resp = _httpx.post(
+                        f"https://generativelanguage.googleapis.com/v1beta/models/{model_name}:generateContent?key={api_key}",
+                        json={
+                            "contents": [{"parts": [{"text": eval_prompt}]}],
+                            "generationConfig": {"maxOutputTokens": 4096},
+                        },
+                        timeout=20.0,
+                    )
+                    if resp.status_code == 200:
+                        data_j = resp.json()
+                        candidates = data_j.get("candidates") or []
+                        if candidates:
+                            parts = (candidates[0].get("content") or {}).get("parts") or []
+                            text_chunks = [
+                                p.get("text", "")
+                                for p in parts
+                                if isinstance(p, dict) and not p.get("thought") and p.get("text")
+                            ]
+                            candidate_text = "".join(text_chunks).strip()
+                            finish_reason = candidates[0].get("finishReason", "")
+                            if candidate_text and not (
+                                finish_reason == "MAX_TOKENS" and len(candidate_text) < 120
+                            ):
+                                gemini_eval = candidate_text
+                                if finish_reason == "MAX_TOKENS":
+                                    gemini_warning = "Response reached the output token limit and may be truncated."
+                                break
+                            errs.append(f"try{attempt}:truncated({finish_reason or 'empty'})")
+                            continue
+                        errs.append(f"try{attempt}:no_candidates")
+                        continue
+                    errs.append(f"try{attempt}:{resp.status_code}")
+                    if resp.status_code in (429, 503) and attempt < len(models_to_try):
+                        _time.sleep(1.5 * attempt)
+                except Exception as _e:
+                    errs.append(f"try{attempt}:{type(_e).__name__}")
+            if not gemini_eval:
+                gemini_err = f"The AI evaluation service is temporarily busy ({', '.join(errs)})."
+
+        if gemini_eval:
+            new_answer = gemini_eval + gh_note
+            if isinstance(result, dict):
+                result["answer"] = new_answer
+                result["refused"] = False
+                result["is_grounded"] = True
+                result["guardrail_flags"] = []
+                if gemini_warning:
+                    result["warnings"] = list(result.get("warnings") or []) + [gemini_warning]
+            elif hasattr(result, "answer"):
+                result.answer = new_answer
+                if hasattr(result, "refused"):
+                    result.refused = False
+                if hasattr(result, "is_grounded"):
+                    result.is_grounded = True
+                if hasattr(result, "guardrail_flags"):
+                    result.guardrail_flags = []
+                if gemini_warning and hasattr(result, "warnings"):
+                    result.warnings = list(result.warnings or []) + [gemini_warning]
+        else:
+            note = f"\n\n**Debug note:** {gemini_err}" if gemini_err else ""
+            fallback_answer = (
+                f"**Candidate Profile from Resume:**\n{profile_text}{gh_note}{note}\n\n"
+                "**Role-Fit Support Note:** Final hiring decisions require human review."
+            )
+            if isinstance(result, dict):
+                result["answer"] = fallback_answer
+                result["refused"] = False
+                result["guardrail_flags"] = []
+            elif hasattr(result, "answer"):
+                result.answer = fallback_answer
+                if hasattr(result, "refused"):
+                    result.refused = False
+                if hasattr(result, "guardrail_flags"):
+                    result.guardrail_flags = []
 
         return result
     except FileNotFoundError as e:
@@ -363,8 +445,6 @@ def ask(request: AskRequest):
         raise HTTPException(status_code=500, detail="Failed to generate an answer.") from e
 
 # --- HR Candidate Evaluation Endpoint (Open-Source Enrichment) ---
-from pydantic import BaseModel
-from enrichment import extract_github_username, fetch_github_profile
 
 
 class CandidateEvalRequest(BaseModel):

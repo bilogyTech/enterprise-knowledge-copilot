@@ -519,13 +519,14 @@
         const res = await fetch("/ask", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ question: q, top_k: currentMode === "hr" ? 5 : 3 })
+          body: JSON.stringify({ question: q, top_k: currentMode === "hr" ? 5 : 3, mode: currentMode })
         });
         const data = await res.json();
         if (!res.ok) throw new Error(data.detail || "Request failed");
 
         const answer = data.answer || JSON.stringify(data, null, 2);
-        const flags = (data.flags || []).length ? ` | Flags: ${data.flags.join(", ")}` : "";
+        const flagList = data.guardrail_flags || data.flags || [];
+        const flags = flagList.length ? ` | Flags: ${flagList.join(", ")}` : "";
         const citations = (data.citations || []).length ? `Citations: ${data.citations.join(", ")}` : "";
         const status = data.refused ? "Refused (out of context)" : (currentMode === "hr" ? "Mode: HR Talent Copilot" : "Grounded: Yes");
         pending.textContent = answer;
