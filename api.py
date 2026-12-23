@@ -377,10 +377,15 @@ async def evaluate_candidate(req: CandidateEvalRequest):
     try:
         if "_ensure_seeded" in globals():
             _ensure_seeded()
-        if "retrieve_relevant_chunks" in globals():
-            rubric_context = str(
-                retrieve_relevant_chunks(f"{req.target_company} {req.target_role} requirements")
+        if not req.job_description:
+            rubric_res = ask_question(
+                question=f"{req.target_company} {req.target_role} requirements",
+                index_dir=DEFAULT_INDEX_DIR,
+                top_k=3,
             )
+            rubric_ans = (rubric_res.get("answer") if isinstance(rubric_res, dict) else getattr(rubric_res, "answer", "")) or ""
+            if "cannot find this information" not in rubric_ans.lower():
+                rubric_context = rubric_ans
     except Exception:
         rubric_context = ""
 
