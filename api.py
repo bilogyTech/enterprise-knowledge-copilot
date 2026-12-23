@@ -1,6 +1,7 @@
 import logging
 import os
 import shutil
+import threading
 from pathlib import Path
 from typing import List, Tuple
 
@@ -18,6 +19,10 @@ ALLOWED_EXTENSIONS = {".pdf", ".docx", ".txt"}
 MAX_FILE_SIZE_BYTES = 10 * 1024 * 1024  # 10 MB per file
 
 os.makedirs(UPLOAD_DIR, exist_ok=True)
+SEED_DOCS_DIR = Path(__file__).resolve().parent / "data"
+SEED_MARKER = "/tmp/.kb_seeded" if os.getenv("VERCEL") else os.path.join(UPLOAD_DIR, ".kb_seeded")
+_seed_lock = threading.Lock()
+_seed_error = None
 
 app = FastAPI(
     title="Enterprise Knowledge Copilot API",
@@ -48,6 +53,49 @@ class AskResponse(BaseModel):
     warnings: List[str]
 
 
+def _ensure_seeded() -> None:
+    """Copy bundled docs from data/ into UPLOAD_DIR and index them once per instance."""
+    global _seed_error
+    if os.path.exists(SEED_MARKER) or os.path.exists(DEFAULT_INDEX_DIR):
+        return
+
+    with _seed_lock:
+        if os.path.exists(SEED_MARKER) or os.path.exists(DEFAULT_INDEX_DIR):
+            return
+        if not SEED_DOCS_DIR.is_dir():
+            return
+
+        seed_files = sorted(
+            path
+            for path in SEED_DOCS_DIR.iterdir()
+            if path.is_file() and path.suffix.lower() in ALLOWED_EXTENSIONS
+        )
+        if not seed_files:
+            return
+
+        os.makedirs(UPLOAD_DIR, exist_ok=True)
+        copied_paths: List[str] = []
+        for src in seed_files:
+            dest = os.path.join(UPLOAD_DIR, src.name)
+            shutil.copy2(src, dest)
+            copied_paths.append(dest)
+
+        try:
+            build_vector_store(copied_paths, index_dir=DEFAULT_INDEX_DIR)
+            Path(SEED_MARKER).parent.mkdir(parents=True, exist_ok=True)
+            Path(SEED_MARKER).write_text("seeded\n", encoding="utf-8")
+            _seed_error = None
+            logger.info("Auto-indexed %d bundled document(s) from data/", len(copied_paths))
+        except Exception as exc:
+            _seed_error = str(exc)
+            for path in copied_paths:
+                if os.path.exists(path):
+                    os.remove(path)
+            if os.path.exists(DEFAULT_INDEX_DIR):
+                shutil.rmtree(DEFAULT_INDEX_DIR, ignore_errors=True)
+            logger.exception("Failed to auto-index bundled documents from data/")
+
+
 def _list_uploaded_files() -> List[str]:
     if not os.path.exists(UPLOAD_DIR):
         return []
@@ -72,17 +120,22 @@ def serve_frontend():
 @app.get("/health")
 def health_check():
     """Verify the API is running and check knowledge-base status."""
-    return {
+    _ensure_seeded()
+    payload = {
         "status": "ok",
         "provider": os.getenv("LLM_PROVIDER", "gemini").lower(),
         "index_ready": os.path.exists(DEFAULT_INDEX_DIR),
         "uploaded_documents": _list_uploaded_files(),
     }
+    if _seed_error:
+        payload["seed_error"] = _seed_error
+    return payload
 
 
 @app.get("/documents")
 def list_documents():
     """List documents currently stored in the uploads directory."""
+    _ensure_seeded()
     files = _list_uploaded_files()
     return {"count": len(files), "documents": files}
 
@@ -92,6 +145,8 @@ def upload_documents(files: List[UploadFile] = File(...)):
     """Upload one or more PDF, DOCX, or TXT files and rebuild the FAISS index."""
     if not files:
         raise HTTPException(status_code=400, detail="Please upload at least one file.")
+
+    _ensure_seeded()
 
     staged: List[Tuple[str, bytes]] = []
 
@@ -158,12 +213,15 @@ def reset_documents():
     if os.path.exists(DEFAULT_INDEX_DIR):
         shutil.rmtree(DEFAULT_INDEX_DIR)
 
+    Path(SEED_MARKER).parent.mkdir(parents=True, exist_ok=True)
+    Path(SEED_MARKER).write_text("cleared\n", encoding="utf-8")
     return {"message": f"Cleared {removed} uploaded file(s) and removed the vector index."}
 
 
 @app.post("/ask", response_model=AskResponse)
 def ask(request: AskRequest):
     """Ask a grounded question against the indexed knowledge base."""
+    _ensure_seeded()
     try:
         return ask_question(
             question=request.question,
