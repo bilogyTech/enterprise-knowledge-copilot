@@ -275,6 +275,18 @@ def ask(request: AskRequest):
             except Exception:
                 gh_note = ""
 
+            # Guard: if no resume is indexed yet, prompt the user cleanly instead of calling Gemini with empty text
+            if not profile_text.strip() or "cannot find this information" in profile_text.lower():
+                msg = "Please attach a resume (PDF, DOCX, or TXT) using the paperclip icon first, then ask your hiring/role-fit question."
+                if isinstance(result, dict):
+                    result["answer"] = msg
+                    result["refused"] = False
+                elif hasattr(result, "answer"):
+                    result.answer = msg
+                    if hasattr(result, "refused"):
+                        result.refused = False
+                return result
+
             # 3. Call Gemini directly (combining resume profile + GitHub + industry role expectations)
             gemini_eval = ""
             gemini_err = ""
